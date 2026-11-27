@@ -1,4 +1,4 @@
-.PHONY: install run example dev test clean
+.PHONY: install run example demo dev test clean
 
 DEMO_PORT ?= 3000
 
@@ -11,6 +11,10 @@ run:
 
 example:
 	.venv/bin/python -m http.server $(DEMO_PORT) -d examples/browser
+
+demo:
+	@echo "Demo UI: http://localhost:$(DEMO_PORT)/?demo  (scripted text, no model or microphone needed)"
+	python3 -m http.server $(DEMO_PORT) -d examples/browser
 
 dev:
 	@trap 'kill 0' EXIT INT TERM; \
