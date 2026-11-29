@@ -6,7 +6,9 @@ import numpy as np
 import websockets
 
 from app import config, turn_detector
-from app.model import clean, executor, infer_offline, infer_streaming
+from app.model import executor, infer_offline, infer_streaming
+from app.text import clean
+from app.turn_policy import TurnAction, TurnPolicy, decide, is_turn_complete
 
 _conn_counter = 0
 
@@ -18,6 +20,7 @@ async def handle(websocket):
     print(f"[conn#{conn_id}] CONNECTED from {websocket.remote_address}", flush=True)
 
     loop             = asyncio.get_event_loop()
+    policy           = TurnPolicy.from_config()
     chunk_count      = 0
     last_text        = ""
     last_speech_at   = 0.0
@@ -89,16 +92,7 @@ async def handle(websocket):
     # ── Silence / turn watchdog ──────────────────────────────────────────────
 
     async def _check_turn_complete(silence_ms: float) -> bool:
-        """Ask vogent-turn if the pause looks like a finished turn.
-
-        Debounced separately from the poll interval so a torch.compile-free
-        CPU forward pass (tens of ms) doesn't run on every 100ms tick.
-        """
-        nonlocal last_turn_check
-        if (time.monotonic() - last_turn_check) * 1000 < config.TURN_DEBOUNCE_MS:
-            return False
-        last_turn_check = time.monotonic()
-
+        """Ask vogent-turn if the pause looks like a finished turn."""
         window_audio = np.concatenate(turn_window) if turn_window else np.zeros(1, dtype=np.float32)
         try:
             async with _turn_lock:
@@ -114,27 +108,33 @@ async def handle(websocket):
             f"silence={silence_ms:.0f}ms curr={last_text!r}",
             flush=True,
         )
-        return result["prob_endpoint"] >= config.TURN_PROB_THRESHOLD
+        return is_turn_complete(policy, result["prob_endpoint"])
 
     async def watchdog():
+        nonlocal last_turn_check
         while True:
             await asyncio.sleep(0.1)
-            if not last_speech_at or not (last_text or audio_buffer):
+            if not last_speech_at:
                 continue
 
-            silence_ms = (time.monotonic() - last_speech_at) * 1000
+            now = time.monotonic()
+            action = decide(
+                policy,
+                has_pending=bool(last_text or audio_buffer),
+                silence_ms=(now - last_speech_at) * 1000,
+                ms_since_last_check=(now - last_turn_check) * 1000,
+                model_available=turn_detector.available(),
+            )
 
-            # SILENCE_MS is always the hard ceiling — reached if the model
-            # keeps saying "continue", or if turn detection is unavailable.
-            should_flush = silence_ms >= config.SILENCE_MS
-            reason = "silence_timeout"
-
-            if not should_flush and silence_ms >= config.TURN_DEBOUNCE_MS and turn_detector.available():
-                if await _check_turn_complete(silence_ms):
-                    should_flush = True
+            reason = None
+            if action is TurnAction.FLUSH_TIMEOUT:
+                reason = "silence_timeout"
+            elif action is TurnAction.CHECK_MODEL:
+                last_turn_check = now
+                if await _check_turn_complete((now - last_speech_at) * 1000):
                     reason = "turn_complete"
 
-            if should_flush:
+            if reason:
                 try:
                     await flush_final(reason)
                 except Exception as e:
