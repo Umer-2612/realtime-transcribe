@@ -27,10 +27,16 @@ def _get(path):
         async with websockets.serve(main.handle, "127.0.0.1", 0, process_request=main.process_request) as server:
             port = server.sockets[0].getsockname()[1]
             url = f"http://127.0.0.1:{port}{path}"
-            return await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=5))
+            return await asyncio.to_thread(_fetch, url)
 
-    resp = asyncio.run(run())
-    return resp.status, resp.headers["Content-Type"], resp.read().decode()
+    return asyncio.run(run())
+
+
+def _fetch(url):
+    # Read and close inside the thread so the server is not left waiting on
+    # an open HTTP connection when it shuts down.
+    with urllib.request.urlopen(url, timeout=5) as resp:
+        return resp.status, resp.headers["Content-Type"], resp.read().decode()
 
 
 def test_health_endpoint():
