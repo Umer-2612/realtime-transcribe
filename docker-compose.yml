@@ -1,0 +1,36 @@
+services:
+  transcribe:
+    build:
+      context: .
+      args:
+        MODEL_ID: ${MODEL_ID:-iic/SenseVoiceSmall}
+    image: realtime-transcribe:local
+    ports:
+      - "${PORT:-8765}:8765"
+    environment:
+      PORT: "8765"
+      LANGUAGE: ${LANGUAGE:-en}
+      SILENCE_MS: ${SILENCE_MS:-1500}
+      RMS_THRESHOLD: ${RMS_THRESHOLD:-0.01}
+      SESSION_TIMEOUT: ${SESSION_TIMEOUT:-600}
+      TURN_DETECTION_ENABLED: ${TURN_DETECTION_ENABLED:-true}
+      TURN_PROB_THRESHOLD: ${TURN_PROB_THRESHOLD:-0.5}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # vogent-turn is gated on Hugging Face. Without a token that has been
+      # granted access, the service falls back to the silence timer.
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf-cache:/home/user/.cache/huggingface
+    healthcheck:
+      # The slim image has no curl, so use the Python that is already there.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # Both models load before the port opens.
+      start_period: 120s
+    restart: unless-stopped
+
+volumes:
+  hf-cache:
