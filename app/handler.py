@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 
 import numpy as np
@@ -10,6 +11,8 @@ from app.model import executor, infer_offline, infer_streaming
 from app.text import clean
 from app.turn_policy import TurnAction, TurnPolicy, decide, is_turn_complete
 
+log = logging.getLogger(__name__)
+
 _conn_counter = 0
 
 
@@ -17,7 +20,8 @@ async def handle(websocket):
     global _conn_counter
     _conn_counter += 1
     conn_id = _conn_counter
-    print(f"[conn#{conn_id}] CONNECTED from {websocket.remote_address}", flush=True)
+    ctx = {"conn_id": conn_id}
+    log.info("connected", extra={**ctx, "remote": str(websocket.remote_address)})
 
     loop             = asyncio.get_event_loop()
     policy           = TurnPolicy.from_config()
@@ -65,7 +69,7 @@ async def handle(websocket):
         if not text or text == last_text:
             return
         last_text = text
-        print(f"[conn#{conn_id}] → partial: {text!r}", flush=True)
+        log.debug("partial", extra={**ctx, "text": text})
         await _send(websocket, {"type": "partial", "text": text})
 
     async def flush_final(reason: str):
@@ -86,7 +90,7 @@ async def handle(websocket):
         turn_window_samples = 0
 
         if final:
-            print(f"[conn#{conn_id}] → final ({reason}): {final!r}", flush=True)
+            log.info("final", extra={**ctx, "reason": reason, "text": final})
             await _send(websocket, {"type": "final", "text": final})
 
     # ── Silence / turn watchdog ──────────────────────────────────────────────
@@ -99,14 +103,14 @@ async def handle(websocket):
                 result = await loop.run_in_executor(
                     executor, turn_detector.predict, window_audio, prev_line, last_text
                 )
-        except Exception as e:
-            print(f"[conn#{conn_id}] turn-detector inference error: {e!r}", flush=True)
+        except Exception:
+            log.exception("turn detector inference failed", extra=ctx)
             return False
 
-        print(
-            f"[conn#{conn_id}] turn check: p_end={result['prob_endpoint']:.2f} "
-            f"silence={silence_ms:.0f}ms curr={last_text!r}",
-            flush=True,
+        log.debug(
+            "turn check",
+            extra={**ctx, "prob_endpoint": round(result["prob_endpoint"], 3),
+                   "silence_ms": round(silence_ms), "curr": last_text},
         )
         return is_turn_complete(policy, result["prob_endpoint"])
 
@@ -137,8 +141,8 @@ async def handle(websocket):
             if reason:
                 try:
                     await flush_final(reason)
-                except Exception as e:
-                    print(f"[conn#{conn_id}] watchdog error: {e!r}", flush=True)
+                except Exception:
+                    log.exception("flush failed", extra={**ctx, "reason": reason})
 
     async def timeout_guard():
         await asyncio.sleep(config.SESSION_TIMEOUT)
@@ -146,7 +150,7 @@ async def handle(websocket):
             await _send(websocket, {"type": "timeout"})
             await websocket.close()
         except Exception:
-            pass
+            log.debug("could not send timeout, socket already closed", extra=ctx)
 
     wd_task  = asyncio.create_task(watchdog())
     to_task  = asyncio.create_task(timeout_guard())
@@ -168,17 +172,14 @@ async def handle(websocket):
                 if lang:
                     session_lang = lang
                 prev_line = msg.get("prev_line", prev_line)
-                print(
-                    f"[conn#{conn_id}] ← start  language={session_lang!r} prev_line={prev_line!r}",
-                    flush=True,
-                )
+                log.info("start", extra={**ctx, "language": session_lang, "prev_line": prev_line})
 
             elif t == "context":
                 # Interview platform calls this whenever the interviewer asks
                 # a new question, so turn detection has the right prompt for
                 # judging whether the candidate's answer is finished.
                 prev_line = msg.get("prev_line", "")
-                print(f"[conn#{conn_id}] ← context  prev_line={prev_line!r}", flush=True)
+                log.info("context", extra={**ctx, "prev_line": prev_line})
 
             elif t == "audio":
                 hex_data = msg.get("data", "")
@@ -216,20 +217,20 @@ async def handle(websocket):
                         await emit_partial(await _run_offline())
 
             elif t == "end":
-                print(f"[conn#{conn_id}] ← end", flush=True)
+                log.info("end", extra=ctx)
                 await flush_final("client_end")
 
             else:
                 await _send(websocket, {"type": "error", "message": f"unknown type: {t!r}"})
 
     except websockets.exceptions.ConnectionClosed as e:
-        print(f"[conn#{conn_id}] closed: code={e.code}", flush=True)
-    except Exception as e:
-        print(f"[conn#{conn_id}] error: {e!r}", flush=True)
+        log.info("closed", extra={**ctx, "code": e.code})
+    except Exception:
+        log.exception("connection error", extra=ctx)
     finally:
         wd_task.cancel()
         to_task.cancel()
-        print(f"[conn#{conn_id}] DISCONNECTED  chunks={chunk_count}", flush=True)
+        log.info("disconnected", extra={**ctx, "chunks": chunk_count})
 
 
 async def _send(ws, payload: dict):
