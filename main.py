@@ -13,6 +13,7 @@ from app import log as app_log
 # models, and those load messages should already be structured.
 app_log.setup()
 
+from app import metrics  # noqa: E402
 from app.config import PORT  # noqa: E402
 from app.handler import handle  # noqa: E402
 
@@ -35,11 +36,14 @@ def _response(body: bytes, content_type: str) -> Response:
 
 
 def process_request(_connection, request):
-    """Answer plain HTTP GETs for /health; let upgrades through."""
+    """Answer plain HTTP GETs for /health and /metrics; let upgrades through."""
     if is_websocket_upgrade(request):
         return None
     if request.path in {"/", "/health"}:
         return _response(HEALTH_BODY, "application/json")
+    if request.path == "/metrics":
+        body, content_type = metrics.render()
+        return _response(body, content_type)
     return None
 
 

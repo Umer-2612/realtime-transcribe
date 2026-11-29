@@ -6,7 +6,7 @@ import time
 import numpy as np
 import websockets
 
-from app import config, turn_detector
+from app import config, metrics, turn_detector
 from app.model import executor, infer_offline, infer_streaming
 from app.text import clean
 from app.turn_policy import TurnAction, TurnPolicy, decide, is_turn_complete
@@ -22,6 +22,7 @@ async def handle(websocket):
     conn_id = _conn_counter
     ctx = {"conn_id": conn_id}
     log.info("connected", extra={**ctx, "remote": str(websocket.remote_address)})
+    metrics.ACTIVE_CONNECTIONS.inc()
 
     loop             = asyncio.get_event_loop()
     policy           = TurnPolicy.from_config()
@@ -91,6 +92,7 @@ async def handle(websocket):
 
         if final:
             log.info("final", extra={**ctx, "reason": reason, "text": final})
+            metrics.TURNS_COMMITTED.labels(reason=reason).inc()
             await _send(websocket, {"type": "final", "text": final})
 
     # ── Silence / turn watchdog ──────────────────────────────────────────────
@@ -98,6 +100,7 @@ async def handle(websocket):
     async def _check_turn_complete(silence_ms: float) -> bool:
         """Ask vogent-turn if the pause looks like a finished turn."""
         window_audio = np.concatenate(turn_window) if turn_window else np.zeros(1, dtype=np.float32)
+        started = time.perf_counter()
         try:
             async with _turn_lock:
                 result = await loop.run_in_executor(
@@ -105,7 +108,10 @@ async def handle(websocket):
                 )
         except Exception:
             log.exception("turn detector inference failed", extra=ctx)
+            metrics.TURN_FALLBACK.labels(reason="inference_error").inc()
             return False
+        finally:
+            metrics.TURN_CHECK_LATENCY.observe(time.perf_counter() - started)
 
         log.debug(
             "turn check",
@@ -133,6 +139,8 @@ async def handle(websocket):
             reason = None
             if action is TurnAction.FLUSH_TIMEOUT:
                 reason = "silence_timeout"
+                fallback = "hard_cap" if turn_detector.available() else "model_unavailable"
+                metrics.TURN_FALLBACK.labels(reason=fallback).inc()
             elif action is TurnAction.CHECK_MODEL:
                 last_turn_check = now
                 if await _check_turn_complete((now - last_speech_at) * 1000):
@@ -230,6 +238,7 @@ async def handle(websocket):
     finally:
         wd_task.cancel()
         to_task.cancel()
+        metrics.ACTIVE_CONNECTIONS.dec()
         log.info("disconnected", extra={**ctx, "chunks": chunk_count})
 
 
