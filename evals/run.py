@@ -207,7 +207,7 @@ def plot(results: dict, out: Path) -> None:
         ax.plot(xs, ys, marker="o", label=label)
         for k, x, y in zip(series, xs, ys, strict=True):
             ax.annotate(key_fmt.format(k), (x, y), textcoords="offset points", xytext=(4, 4), fontsize=7)
-    ax.set_xlabel("premature cutoffs on mid-sentence pauses (%)")
+    ax.set_xlabel("premature cutoffs, all cases (%)")
     ax.set_ylabel("median commit latency after end of speech (ms)")
     ax.set_title("End-of-turn latency vs premature cutoffs")
     ax.grid(alpha=0.3)
