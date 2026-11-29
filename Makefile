@@ -1,10 +1,15 @@
-.PHONY: install run example demo dev test clean
+.PHONY: install lock run example demo dev test lint clean
 
 DEMO_PORT ?= 3000
 
 install:
 	python3.12 -m venv .venv
-	.venv/bin/pip install -r requirements.txt
+	.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+
+# Re-pin after editing requirements.in or requirements-dev.in (needs uv).
+lock:
+	uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+	uv pip compile requirements-dev.in --universal --python-version 3.12 -o requirements-dev.txt
 
 run:
 	.venv/bin/python main.py
@@ -23,7 +28,10 @@ dev:
 	wait
 
 test:
-	.venv/bin/python -m unittest discover -s tests
+	.venv/bin/python -m pytest -q
+
+lint:
+	.venv/bin/ruff check .
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +
