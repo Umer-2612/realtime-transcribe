@@ -1,0 +1,6 @@
+# Extra packages for `make eval`, on top of requirements.txt.
+-c requirements.txt
+jiwer
+whisper-normalizer
+soundfile
+matplotlib

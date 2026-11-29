@@ -4,5 +4,7 @@
 numpy
 websockets
 prometheus-client
+jiwer
+whisper-normalizer
 pytest
 ruff
