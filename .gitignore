@@ -26,3 +26,6 @@ Thumbs.db
 # Tool caches
 .pytest_cache/
 .ruff_cache/
+
+# Eval datasets (downloaded by make eval-data)
+evals/data/
