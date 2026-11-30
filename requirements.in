@@ -6,3 +6,4 @@ torchaudio>=2.0.0
 modelscope>=1.9.0
 vogent-turn>=0.1.1
 transformers<5.0
+prometheus-client>=0.20

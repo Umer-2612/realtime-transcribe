@@ -214,6 +214,8 @@ platformdirs==4.14.9
     # via pooch
 pooch==1.9.0
     # via librosa
+prometheus-client==0.26.0
+    # via -r requirements.in
 protobuf==7.36.2
     # via
     #   onnx

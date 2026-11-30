@@ -16,6 +16,10 @@ packaging==26.4
     #   pytest
 pluggy==1.7.0
     # via pytest
+prometheus-client==0.26.0
+    # via
+    #   -c requirements.txt
+    #   -r requirements-dev.in
 pygments==2.21.0
     # via pytest
 pytest==9.2.0

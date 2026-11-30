@@ -7,9 +7,13 @@ failure here just disables turn detection and app/handler.py falls back to
 the plain SILENCE_MS timer.
 """
 
+import logging
+
 import numpy as np
 
 from app import config
+
+log = logging.getLogger(__name__)
 
 _detector = None
 
@@ -17,15 +21,15 @@ if config.TURN_DETECTION_ENABLED:
     try:
         from vogent_turn import TurnDetector
 
-        print(f"[turn] Loading turn-detection model: {config.TURN_MODEL_ID} …", flush=True)
+        log.info("loading turn-detection model", extra={"model_id": config.TURN_MODEL_ID})
         _detector = TurnDetector(
             model_name=config.TURN_MODEL_ID,
             revision=config.TURN_MODEL_REVISION,
             compile_model=config.TURN_COMPILE_MODEL,
         )
-        print("[turn] Turn-detection model ready.", flush=True)
+        log.info("turn-detection model ready", extra={"model_id": config.TURN_MODEL_ID})
     except Exception as e:
-        print(f"[turn] Turn-detection unavailable, falling back to silence timer: {e!r}", flush=True)
+        log.warning("turn detection unavailable, using the silence timer only", extra={"error": repr(e)})
 
 
 def available() -> bool:
