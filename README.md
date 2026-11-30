@@ -47,7 +47,7 @@ make install   # create .venv and install dependencies
 make dev       # start the WebSocket service and the browser demo together
 ```
 
-When the terminal shows `[service] Model ready.` and `[service] Listening on ws://0.0.0.0:8765`, open `http://localhost:3000` and start talking. Ctrl+C stops both.
+When the log shows `"msg": "listening"`, open `http://localhost:3000` and start talking. Ctrl+C stops both.
 
 The first run downloads the speech model from ModelScope, which takes a while.
 
@@ -83,6 +83,41 @@ flowchart LR
 
 `prev_line` gives the model the other side of the conversation. In an interview, a pause after "My phone number is" should not end the answer, and knowing the question was "What is your phone number" helps the model see that.
 
+## Results
+
+These numbers come from one `make eval` run on an Apple M5 laptop, CPU only, at commit `929bdcd`. Full output, including hardware, model revisions and every per-utterance result, is in [`evals/results/results.json`](evals/results/results.json). Nothing here is from the model authors.
+
+### Transcription
+
+200 utterances from LibriSpeech test-clean (seed 1234, 27 minutes of audio), streamed through the real WebSocket handler faster than real time.
+
+| Metric | Value |
+|---|---|
+| Word error rate | 2.95% (4,475 reference words, Whisper English normalizer) |
+| Real-time factor | 0.49, including the partial transcriptions every 4 chunks |
+
+### Turn detection
+
+100 of those utterances, each used twice. One copy is followed by 2.5 s of near silence, so the speaker has finished. In the other, a 0.5, 0.8 or 1.2 s pause is inserted partway through the sentence. Audio runs through the watchdog's real decision code on a simulated clock, with real SenseVoice partials and real vogent-turn calls. A cutoff counts as premature when the turn is committed before the server has received the last chunk of speech.
+
+| Strategy | Median latency | p95 latency | Premature cutoffs | Missed by the model |
+|---|---|---|---|---|
+| 1.5 s timer only | 1580 ms | 1740 ms | 12% | n/a |
+| vogent-turn at 0.5, with the 1.5 s cap (default) | 610 ms | 1648 ms | 58% | 12.5% |
+| vogent-turn at 0.8, with the 1.5 s cap | 802 ms | 1786 ms | 43% | 25% |
+
+Latency runs from the last speech frame to the commit, over finished-speaker cases that were not cut off early. "Missed by the model" is the share of those cases where vogent-turn never said done, so the 1.5 s cap ended the turn.
+
+![Median latency against premature cutoff rate for the timer at 300 to 1500 ms and for vogent-turn at thresholds 0.1 to 0.9](evals/results/turn_sweep.png)
+
+On this data, the default setup commits about a second sooner than the timer, but it cuts speakers off far more often. Between thresholds 0.5 and 0.8, vogent-turn sits a little below the timer's curve, so at the same cutoff rate it is somewhat faster. No threshold gets near the timer's 12% at 1500 ms.
+
+Treat this as a first measurement. LibriSpeech is read speech, the runs had no `prev_line` context, and the mid-sentence split points come from the quietest audio frame, not word alignments. Some of those points land on clause boundaries, where ending the turn is a reasonable call. Conversational audio with real questions as `prev_line` may score differently.
+
+On CPU, one vogent-turn call took a median of 72 ms (p95 201 ms). Nine of 1,255 calls failed inside vogent-turn with an `IndexError` when no partial transcript existed yet. The service treats those failures as "not done", and they are counted in `turn_fallback_total{reason="inference_error"}`.
+
+To reproduce, run `HF_TOKEN=hf_xxx make eval`. `EVAL_N` and `EVAL_TURN_N` set smaller sample sizes. Details are in [`evals/`](evals/).
+
 ## Models and what they need
 
 Sizes below were measured on a 10-core Mac.
@@ -102,6 +137,28 @@ Sizes below were measured on a 10-core Mac.
 - The Docker image is bigger than that, because it bakes in the SenseVoice model.
 - CPU speed sets how fast partials arrive. The service transcribes about once a second, one request at a time.
 - Both models load before the port opens, so start-up takes a while. The first run also downloads them.
+
+### Model card
+
+| | SenseVoiceSmall | Vogent-Turn-80M |
+|---|---|---|
+| Job here | Speech to text, partial and final | Decides whether a pause ends the turn |
+| Source | [`iic/SenseVoiceSmall`](https://www.modelscope.cn/models/iic/SenseVoiceSmall) on ModelScope, mirrored as [`FunAudioLLM/SenseVoiceSmall`](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) on Hugging Face | [`vogent/Vogent-Turn-80M`](https://huggingface.co/vogent/Vogent-Turn-80M) on Hugging Face, inference code in [vogent-turn](https://github.com/vogent/vogent-turn) |
+| Licence | [FunASR model licence](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) | Modified Apache 2.0. Horizontal voice agent platforms may not make it the default turn detector and must let users opt in to "Vogent Turn Detector" |
+| Access | Public | Gated. Accept the terms on Hugging Face, then set `HF_TOKEN` |
+| Languages | en, zh, ja, ko, yue | English only |
+| Built on | FunASR | SmolLM2-135M cut to 12 layers, with a Whisper audio encoder |
+| Revision in the eval | `3847d57` (Hugging Face mirror) | `a38c3fe` |
+
+Intended use here: live, one-speaker-at-a-time transcription where the client can pass the other side's last line as `prev_line`, such as an interview.
+
+Failure modes seen or expected:
+
+- The turn model cut off 58% of the eval cases early at the default threshold (see [Results](#results)). If cutoffs cost more than latency in your app, raise `TURN_PROB_THRESHOLD` or set `TURN_DETECTION_ENABLED=false`.
+- vogent-turn raises an error when it gets an empty transcript, which happens in the first second of a turn before any partial exists. The service falls back to the timer for that check.
+- vogent-turn only knows English. With `LANGUAGE` set to anything else, its answers mean little, so consider turning it off.
+- Silence is detected by a fixed RMS level (`RMS_THRESHOLD`). Background noise above it counts as speech and delays every turn until the noise stops.
+- The default speech model re-transcribes the whole buffer about once a second. Long turns get slower to transcribe, and partials can change words they already showed.
 
 ### Picking a host
 
@@ -135,7 +192,10 @@ The gauge and commit times are measured in your browser from the mic level, so t
 | `make run` | Start only the service on `ws://localhost:8765` |
 | `make example` | Serve only the browser demo on `http://localhost:3000` (or `$DEMO_PORT`) |
 | `make demo` | Serve the demo UI in scripted mode. No venv or model needed |
-| `make test` | Run the deploy config tests |
+| `make test` | Run the test suite (models are stubbed, nothing is downloaded) |
+| `make lint` | Run ruff |
+| `make eval` | Download LibriSpeech test-clean and run the evals (see [Results](#results)) |
+| `make lock` | Re-pin `requirements*.txt` from the `.in` files (needs uv) |
 | `make clean` | Remove `__pycache__` directories |
 
 Without make:
@@ -222,6 +282,8 @@ Everything is set through environment variables. `.env.example` lists the basic 
 | `TURN_PROB_THRESHOLD` | `0.5` | End-of-turn probability needed to send a `final` |
 | `TURN_DEBOUNCE_MS` | `300` | Silence before the first turn check, and the minimum gap between checks |
 | `TURN_AUDIO_WINDOW_S` | `8` | Seconds of recent audio sent to the turn model (8 s is its maximum) |
+| `LOG_FORMAT` | `json` | `json` for one JSON object per line, `text` for readable local logs |
+| `LOG_LEVEL` | `INFO` | `DEBUG` also logs partials and every turn-model check |
 
 ```bash
 PORT=9000 LANGUAGE=auto HF_TOKEN=hf_xxx make run
@@ -253,6 +315,25 @@ curl https://<your-render-service>.onrender.com/health
 
 Clients connect over `wss://<your-render-service>.onrender.com`.
 
+### Docker Compose
+
+```bash
+HF_TOKEN=hf_xxx docker compose up --build
+```
+
+Compose builds the same image, checks `/health` every 15 s once the models have had 120 s to load, and keeps the Hugging Face cache in a volume.
+
+### Metrics
+
+`GET /metrics` on the service port returns Prometheus metrics:
+
+| Metric | What it counts |
+|---|---|
+| `turn_check_latency_seconds` | Time per vogent-turn call (histogram) |
+| `turn_fallback_total{reason}` | Turns the model did not end: `model_unavailable`, `hard_cap` or `inference_error` |
+| `turns_committed_total{reason}` | Finals sent, by `turn_complete`, `silence_timeout` or `client_end` |
+| `active_connections` | Open WebSocket sessions |
+
 To turn on keepalive pings, add a repository secret `RENDER_SERVICE_URL=https://<your-render-service>.onrender.com`. The keepalive workflow then pings `/health` every 10 minutes. GitHub only runs scheduled workflows from the default branch, and you can also start it from the Actions tab.
 
 ## What's in the repo
@@ -262,9 +343,13 @@ To turn on keepalive pings, add a repository secret `RENDER_SERVICE_URL=https://
 | `main.py`, `app/` | The WebSocket service: transcription, silence detection and turn detection |
 | `examples/browser/` | The browser demo: `index.html`, `style.css`, `app.js`, and `worklet.js` for mic capture |
 | `docs/` | Screenshots used in this README |
-| `Dockerfile`, `render.yaml` | Container build and a Render blueprint for hosting |
+| `app/turn_policy.py` | The end-of-turn decision as a plain function, used by the service and the evals |
+| `evals/` | The eval harness and its committed results |
+| `Dockerfile`, `docker-compose.yml`, `render.yaml` | Container build, local Compose setup and a Render blueprint |
+| `.github/workflows/ci.yml` | Ruff, pytest and a Docker build on every pull request |
 | `.github/workflows/render-keepalive.yml` | Pings the hosted service every 10 minutes |
-| `tests/` | Tests for the deploy config (the transcription logic has no tests yet) |
+| `tests/` | Unit and WebSocket tests with the models stubbed, plus deploy config checks |
+| `requirements.in`, `requirements*.txt` | Loose ranges, and the pinned lockfiles generated from them |
 
 ## Good to know
 
