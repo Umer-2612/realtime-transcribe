@@ -1,0 +1,7 @@
+# Lightweight set for lint + unit tests. The ASR and turn-detection models are
+# stubbed in tests/conftest.py, so torch/funasr/vogent-turn are not needed here.
+-c requirements.txt
+numpy
+websockets
+pytest
+ruff
